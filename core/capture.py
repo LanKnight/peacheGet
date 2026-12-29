@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import time
 from ctypes import wintypes
 
@@ -44,21 +45,76 @@ def _win_text(hwnd: int) -> str:
     return buf.value
 
 
-def find_window(title_sub: str, exclude: str = ""):
-    """按标题子串查找可见顶层窗口，返回 (hwnd, title) 或 (None, "")。"""
-    found = []
+def _process_name(pid: int) -> str:
+    """按 PID 取进程可执行文件名（小写）；取不到返回空字符串。"""
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(1024)
+            k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                      ctypes.POINTER(wintypes.DWORD)]
+            if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return os.path.basename(buf.value).lower()
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        pass
+    return ""
+
+
+# 浏览器/编辑器/终端等窗口标题里可能也带「明日之后」（比如打开本仓库的 GitHub 页面），
+# 绝不能把它们当成游戏窗口抓取。
+_NON_GAME_PROCS = {
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "iexplore.exe",
+    "explorer.exe", "code.exe", "code - insiders.exe", "notepad.exe", "notepad++.exe", "sublime_text.exe",
+    "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "python.exe", "pythonw.exe", "peacheget.exe",
+}
+
+
+def find_window(title_sub: str, exclude: str = "", prefer_process: str = "lifeafter.exe"):
+    """按标题子串查找可见顶层窗口，返回 (hwnd, title) 或 (None, "")。
+
+    标题里含「明日之后」的窗口可能不止游戏（例如浏览器打开了本仓库页面），因此：
+      1) 优先返回进程名为 prefer_process（游戏 lifeafter.exe）的窗口；
+      2) 否则返回第一个非浏览器/终端/本程序进程的匹配窗口；
+      3) 浏览器、资源管理器、本程序自身等窗口一律不作为候选。
+    """
+    pref = (prefer_process or "").lower()
+    preferred = []
+    fallback = []
+    own_pid = os.getpid()
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def _cb(hwnd, _):
-        if _USER32.IsWindowVisible(ctypes.c_void_p(hwnd)):
-            t = _win_text(hwnd)
-            if t and title_sub in t and not (exclude and exclude in t):
-                found.append((int(hwnd), t))
-                return False
+        if not _USER32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+            return True
+        t = _win_text(hwnd)
+        if not t or title_sub not in t or (exclude and exclude in t):
+            return True
+        pid = wintypes.DWORD(0)
+        _USER32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+        if pid.value == own_pid:
+            return True
+        proc = _process_name(pid.value)
+        if pref and proc == pref:
+            preferred.append((int(hwnd), t))
+            return False  # 找到游戏窗口即可提前结束
+        if proc and proc not in _NON_GAME_PROCS:
+            fallback.append((int(hwnd), t))
         return True
 
     _USER32.EnumWindows(_cb, 0)
-    return found[0] if found else (None, "")
+    if preferred:
+        return preferred[0]
+    if fallback:
+        return fallback[0]
+    return (None, "")
 
 
 def foreground_hwnd() -> int:

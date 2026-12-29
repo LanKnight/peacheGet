@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 APP_NAME = "PeachGet"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 APP_TITLE = "PeachGet · 自动采集控制台"
 APP_DESC = "明日之后「F 采集」自动识别与按键助手"
 REPO_OWNER = "LanKnight"

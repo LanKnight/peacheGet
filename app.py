@@ -49,6 +49,10 @@ def parse_args():
                     help="按 F 后停顿观察『采集中』的窗口(秒)：期间绝不重复按；到时仍没进入才判没抢到（默认 0.9）")
     ap.add_argument("--no-wgc", action="store_true", help="关闭 WGC 后台抓屏，改用屏幕抓取（必须窗口可见）")
     ap.add_argument("--no-background-keys", action="store_true", help="关闭后台按键(PostMessage)，仅游戏在前台时按键")
+    ap.add_argument("--no-action-fallback", action="store_true",
+                    help="关闭角色动作兜底（进度条缺失时不再按动作/提示消失判断采集中）")
+    ap.add_argument("--action-th", type=float, default=0.0,
+                    help="角色动作能量阈值（0=自适应，默认；动作识别误报可调高到 30~40，漏判可调低到 16~20）")
     ap.add_argument("--no-eat", action="store_true", help="关闭饱食度自动进食")
     ap.add_argument("--eat-threshold", type=float, default=30.0, help="饱食度低于此值时进食（满值 150，默认 30）")
     ap.add_argument("--eat-keys", default="9,7", help="进食依次按下的按键，逗号分隔（默认 9,7）")
@@ -106,6 +110,7 @@ def main():
         ignore_focus=args.ignore_focus, record_dir=args.record_dir, record_interval=args.record_interval,
         use_collect_state=(not args.no_collect_state), retry_interval=args.retry_interval,
         use_wgc=(not args.no_wgc), background_keys=(not args.no_background_keys),
+        action_fallback=(not args.no_action_fallback), action_th=args.action_th,
         eat_enabled=(not args.no_eat), eat_threshold=args.eat_threshold, eat_keys=args.eat_keys,
         stats_interval=args.stats_interval,
     )

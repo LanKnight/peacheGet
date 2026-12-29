@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import deque
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
@@ -384,3 +385,133 @@ class HungerMeter:
         fill = int(valid.max()) + 1
         ratio = fill / float(bx1 - bx0)
         return float(max(0.0, min(self.max_value, ratio * self.max_value)))
+
+
+class ActionDetector:
+    """角色采集动作识别（进度条缺失时的兜底）。
+
+    背景：游戏偶发 bug 时角色已经在采集（挥动工具），但屏幕中央的『采集中』进度条不出现，
+    此时只能靠角色的动作判断。做法：
+      - 输入引擎裁好的角色区域（默认整帧 40%~52% 宽、40%~70% 高，覆盖角色躯干与武器挥动范围）；
+      - 缩到 120px 宽灰度 + 高斯模糊，与约 delta 秒前的帧做绝对差，取平均差作为「动作能量」；
+      - 排除提示框与进度条区域（避免 UI 出现/消失被误当成动作）；
+      - 自适应阈值：维护静息运动基线 baseline（只用静息帧慢速 EMA 更新），
+        threshold = clip(gain * baseline + bias, floor, ceil)；也可传 fixed_th 固定阈值；
+      - 0.5s 内至少 confirm_frames 帧超过阈值才算「动作中」，并用 hold 秒保持，桥接连续挥动之间的间隙。
+    """
+
+    def __init__(
+        self,
+        fixed_th: float = 0.0,
+        th_floor: float = 15.0,
+        th_gain: float = 1.5,
+        th_bias: float = 5.5,
+        th_ceil: float = 45.0,
+        delta: float = 0.10,
+        hold: float = 0.40,
+        confirm_frames: int = 3,
+        confirm_window: float = 0.40,
+        width: int = 120,
+        # 角色躯干/武器挥动集中在画面中央 40%~52% 宽、40%~70% 高（由 476 帧实机采集录像标定：
+        # 采集时该区域运动能量中位数 ~25，待机提示可见时 ~10，取阈值 ~16 可兼顾召回与零误报）
+        roi: Tuple[float, float, float, float] = (0.40, 0.40, 0.52, 0.70),
+        exclude: Sequence[Tuple[float, float, float, float]] = (),
+    ):
+        self.fixed_th = float(fixed_th) if (fixed_th and fixed_th > 0) else 0.0
+        self.th_floor, self.th_gain, self.th_bias, self.th_ceil = float(th_floor), float(th_gain), float(th_bias), float(th_ceil)
+        self.delta = float(delta)
+        self.hold = float(hold)
+        self.confirm_frames = int(confirm_frames)
+        self.confirm_window = float(confirm_window)
+        self.width = int(width)
+        self.roi = tuple(float(v) for v in roi)
+        # 把整帧归一化坐标的排除框换算成裁剪图内的归一化坐标
+        rx0, ry0, rx1, ry1 = self.roi
+        self._exclude_rel = [
+            ((e[0] - rx0) / (rx1 - rx0), (e[1] - ry0) / (ry1 - ry0),
+             (e[2] - rx0) / (rx1 - rx0), (e[3] - ry0) / (ry1 - ry0))
+            for e in exclude
+        ]
+        self._mask = None
+        self._buf = deque(maxlen=90)
+        self._flags = deque(maxlen=180)
+        self.baseline: Optional[float] = None
+        self.threshold = self.fixed_th or self.th_floor
+        self.last_score = 0.0
+        self.last_flag_t = -1e9
+        self.motion_active = False
+
+    def reset(self) -> None:
+        """清空帧历史与动作状态（保留静息基线），用于按键后/进度条出现时重新开始观察。"""
+        self._buf.clear()
+        self._flags.clear()
+        self.last_score = 0.0
+        self.last_flag_t = -1e9
+        self.motion_active = False
+
+    def update(self, frame: np.ndarray, now: float) -> Tuple[float, bool]:
+        """喂入一帧角色区域裁剪图（BGR/BGRA/灰度），返回 (动作能量 score, 是否动作中)。"""
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return 0.0, self.motion_active
+        if frame.ndim == 2:
+            g = frame
+        elif frame.shape[2] == 4:
+            g = cv2.cvtColor(frame, cv2.COLOR_BGRA2GRAY)
+        else:
+            g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        h, w = g.shape[:2]
+        if w < 16 or h < 16:
+            return 0.0, self.motion_active
+        sw = self.width
+        sh = max(8, int(round(sw * h / float(w))))
+        small = cv2.resize(g, (sw, sh), interpolation=cv2.INTER_AREA)
+        small = cv2.GaussianBlur(small, (5, 5), 0).astype(np.int16)
+        if self._mask is None or self._mask.shape != (sh, sw):
+            m = np.ones((sh, sw), np.float32)
+            for (x0, y0, x1, y1) in self._exclude_rel:
+                ix0 = max(0, min(sw, int(round(x0 * sw))))
+                ix1 = max(0, min(sw, int(round(x1 * sw))))
+                iy0 = max(0, min(sh, int(round(y0 * sh))))
+                iy1 = max(0, min(sh, int(round(y1 * sh))))
+                if ix1 > ix0 and iy1 > iy0:
+                    m[iy0:iy1, ix0:ix1] = 0.0
+            self._mask = m > 0.5
+
+        self._buf.append((now, small))
+        score = 0.0
+        if len(self._buf) >= 2:
+            target = now - self.delta
+            past = None
+            best = 1e9
+            for ts, fr in self._buf:
+                if ts >= now - 0.015:
+                    continue
+                d = abs(ts - target)
+                if d < best:
+                    best, past = d, fr
+            if past is not None and best <= self.delta * 0.6:
+                df = np.abs(small - past)
+                score = float(df[self._mask].mean())
+
+        # 静息基线（只在远离动作的帧更新，避免动作把基线抬高导致漏判）
+        if self.baseline is None and score > 0:
+            self.baseline = float(min(score, self.th_floor * 0.8))
+        if self.baseline is not None:
+            if score < self.threshold * 0.9 and (now - self.last_flag_t) > self.hold:
+                self.baseline = 0.98 * self.baseline + 0.02 * min(score, self.threshold * 0.9)
+        if self.fixed_th > 0:
+            self.threshold = self.fixed_th
+        else:
+            base = self.baseline if self.baseline is not None else self.th_floor / max(self.th_gain, 0.1)
+            self.threshold = float(min(self.th_ceil, max(self.th_floor, self.th_gain * base + self.th_bias)))
+
+        if score >= self.threshold:
+            self._flags.append(now)
+            self.last_flag_t = now
+        max_age = max(self.hold, self.confirm_window)
+        while self._flags and now - self._flags[0] > max_age:
+            self._flags.popleft()
+        recent = sum(1 for t in self._flags if now - t <= self.confirm_window)
+        self.motion_active = bool(recent >= self.confirm_frames and (now - self.last_flag_t) <= self.hold)
+        self.last_score = score
+        return score, self.motion_active

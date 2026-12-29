@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 
 from core.capture import ScreenCapture, WgcCapture, WindowCapture
-from core.detector import CollectingDetector, HungerMeter, PromptDetector
+from core.detector import ActionDetector, CollectingDetector, HungerMeter, PromptDetector
 from core.input_sim import KeyPresser, post_key
 from core.paths import default_templates
 
@@ -57,7 +57,13 @@ class EngineConfig:
     #   按下后在 retry_interval 内没看到采集中 -> 认为没抢到/未生效，立刻解除冷却允许再按。
     use_collect_state: bool = True
     retry_interval: float = 0.9     # 按 F 后停顿观察窗口(秒)：期间绝不重复按 F，等角色进入『采集中』；到时仍没进入才判没抢到
-    collect_hold: float = 0.30      # 『采集中』信号保持(秒)：桥接进度条检测的偶发单帧漏检
+    collect_hold: float = 0.30      # 进度条信号保持(秒)：桥接进度条检测的偶发单帧漏检
+    # 角色动作兜底：游戏 bug 导致『采集中』进度条不显示时，按 F 后提示消失 / 角色在挥动采集动作都视为采集中
+    action_fallback: bool = True
+    action_th: float = 0.0          # 动作能量阈值；0=自适应（基线*1.5+5.5，限制在 15~45）
+    action_max: float = 6.0         # 动作兜底最长持续时间(秒)：连续动作超过该时长视为误判，恢复按 F
+    action_hold: float = 0.40       # 动作信号保持(秒)：桥接连续挥动之间的间隙
+    action_min_prompt_gone: int = 3 # 按 F 后提示连续消失多少帧即视为进入采集（≈0.1s）
     # 饱食度（左上角黄色饥饿条）自动进食：低于阈值时依次按食物快捷键
     eat_enabled: bool = True
     eat_threshold: float = 30.0     # 饱食度低于此值时吃东西（满值 150）
@@ -100,13 +106,16 @@ class CollectEngine(threading.Thread):
         self._snap = {"fps": 0.0, "hit": False, "label": "", "key": 0.0, "text": 0.0, "masked": 0.0,
                       "scale": 0.0, "presses": 0, "paused": False, "state": "idle", "frames": 0,
                       "hit_frames": 0, "hit_rate": 0.0, "collecting": False, "collect_ratio": 0.0,
-                      "hunger": None}
+                      "collect_src": "", "action_score": 0.0, "action_thresh": 0.0, "hunger": None}
         self._collector = None
         self._hunger = None
         self._ui_scale = None      # 由提示检测命中的 scale 得到真实 UI 缩放（相对 2560x1600 基准）
         self._mon_cap = None       # 整屏模式下的 ScreenCapture（用于裁 HUD 小区域）
         self._hunger_cap = None    # 整屏模式下饱食度条子区域捕获
         self._hunger_cap_k = None
+        self._action = None         # ActionDetector：角色动作兜底
+        self._act_cap = None        # 整屏模式下角色区域子捕获
+        self._act_cap_box = None
         self._f_presses = 0        # F 键按下次数（不含进食按键）
 
     # ---------------- 对外控制 ----------------
@@ -197,6 +206,24 @@ class CollectEngine(threading.Thread):
         gray = cv2.cvtColor(raw, cv2.COLOR_BGRA2GRAY)
         return raw, self._det.detect_roi(gray, self._rx0, self._ry0, self._W, self._H)
 
+    def _grab_action_crop(self):
+        """抓角色/武器动作区域（由 ActionDetector.roi 决定，默认整帧 40%~52% 宽、40%~70% 高）。"""
+        if self._action is None:
+            return None
+        rx0, ry0, rx1, ry1 = self._action.roi
+        ax0 = max(0, min(self._W - 16, int(rx0 * self._W)))
+        ay0 = max(0, min(self._H - 16, int(ry0 * self._H)))
+        ax1 = max(ax0 + 16, min(self._W, int(rx1 * self._W)))
+        ay1 = max(ay0 + 16, min(self._H, int(ry1 * self._H)))
+        if self._mode == "window":
+            return self._win.grab_roi(ax0, ay0, ax1, ay1)
+        if self._mon_cap is None:
+            return None
+        if self._act_cap is None or self._act_cap_box != (ax0, ay0, ax1, ay1):
+            self._act_cap = self._mon_cap.sub(ax0, ay0, ax1, ay1)
+            self._act_cap_box = (ax0, ay0, ax1, ay1)
+        return self._act_cap.grab()
+
     def _sample_hunger(self):
         """抓左上角饱食度条小图并估算数值。UI 缩放未知时按候选缩放从小到大试探，取第一个有效结果。"""
         try:
@@ -249,6 +276,15 @@ class CollectEngine(threading.Thread):
         except Exception as e:
             self._hunger = None
             self._log(f"饱食度检测初始化失败(已关闭自动进食): {e}", "warn")
+        self._action = None
+        if cfg.use_collect_state and cfg.action_fallback:
+            try:
+                self._action = ActionDetector(fixed_th=cfg.action_th, hold=cfg.action_hold)
+            except Exception as e:
+                self._action = None
+                self._log(f"动作兜底识别初始化失败(仅用进度条): {e}", "warn")
+        self._act_cap = None
+        self._act_cap_box = None
 
         # 抓屏方式：窗口模式找不到游戏窗口时直接报错退出，不静默退回整屏（避免误抓别的窗口后乱按键）
         self._win = None
@@ -280,7 +316,7 @@ class CollectEngine(threading.Thread):
         state_on = bool(cfg.use_collect_state and self._collector is not None and self._collector.enabled)
         self._log(f"key_th={cfg.key_th} text_th={cfg.text_th} masked_th={cfg.masked_th} confirm={cfg.confirm} "
                   f"采集状态识别={'开' if state_on else '关(时间冷却 min_interval=%.2fs)' % cfg.min_interval} "
-                  f"按后停顿={cfg.retry_interval}s "
+                  f"按后停顿={cfg.retry_interval}s 动作兜底={'开' if self._action is not None else '关'} "
                   f"自动进食={'开(<%.0f按%s)' % (cfg.eat_threshold, cfg.eat_keys) if (cfg.eat_enabled and self._hunger is not None and self._hunger.enabled) else '关'} "
                   f"| {'DRY-RUN(不按键)' if cfg.dry_run else 'LIVE(会按 F)'}")
         self._log("F8=暂停/继续  F9=停止")
@@ -316,6 +352,13 @@ class CollectEngine(threading.Thread):
         last_hunger = -1e9         # 上次读饱食度的时刻
         hunger = None              # 最近一次读到的饱食度
         eat_ready_at = -1e9        # 早于该时刻不进食（进食冷却）
+        prompt_gone_count = 0       # 按 F 后提示连续消失的帧数
+        prompt_gone_collect = False # 按 F 后提示消失 -> 推定已进入采集
+        prev_act = False            # 上一帧动作信号
+        action_run_start = 0.0      # 本轮连续动作开始时刻（限时用）
+        action_cap_warned = False
+        act_score = 0.0
+        collect_src = ""            # bar / action / prompt
         self._set_state("running" if paused is False else "paused")
 
         try:
@@ -350,7 +393,7 @@ class CollectEngine(threading.Thread):
                     if d.scale and d.key_score >= 0.80:   # 只用高分命中校准 UI 缩放，避免擦边帧带偏
                         self._ui_scale = float(d.scale)
 
-                # ---- 采集状态识别：检测『采集中』进度条 ----
+                # ---- 采集状态识别 ①：检测『采集中』进度条 ----
                 fill = 0.0
                 state_on = bool(cfg.use_collect_state and self._collector is not None and self._collector.enabled)
                 if state_on:
@@ -358,7 +401,54 @@ class CollectEngine(threading.Thread):
                     fill = self._collector.detect(raw, self._rx0, self._ry0, k_hud)
                     if fill > 0:
                         last_collect_t = now
-                collecting = bool(state_on and (now - last_collect_t) <= cfg.collect_hold)
+                bar_collecting = bool(state_on and (now - last_collect_t) <= cfg.collect_hold)
+
+                # ---- 采集状态识别 ②：角色动作兜底（游戏 bug 时进度条不出现）----
+                act_score = 0.0
+                act_active = False
+                if state_on and self._action is not None and not paused:
+                    if bar_collecting:
+                        # 进度条已确认采集中：无需动作判断；清空历史避免进度条消失后拿旧帧算出假动作
+                        self._action.reset()
+                    else:
+                        act_raw = self._grab_action_crop()
+                        if act_raw is not None:
+                            act_score, act_active = self._action.update(act_raw, now)
+                act_eff = False
+                if act_active:
+                    if not prev_act:
+                        action_run_start = now
+                    if (now - action_run_start) <= cfg.action_max:
+                        act_eff = True
+                    elif not action_cap_warned:
+                        action_cap_warned = True
+                        self._log(f"角色动作信号持续超过 {cfg.action_max:.1f}s 且无进度条 -> 视为误判，恢复按 F 判断", "warn")
+                else:
+                    action_cap_warned = False
+                prev_act = act_active
+
+                # ---- 采集状态识别 ③：按 F 后提示消失 -> 推定已进入采集（不显示进度条也成立）----
+                if state_on and (not armed) and (not d.hit) and (now - last_press) <= cfg.action_max and not bar_collecting:
+                    prompt_gone_count += 1
+                else:
+                    prompt_gone_count = 0
+                if prompt_gone_count >= cfg.action_min_prompt_gone:
+                    prompt_gone_collect = True
+                if d.hit or bar_collecting or (now - last_press) > cfg.action_max:
+                    prompt_gone_collect = False
+
+                inferred_collect = bool(state_on and prompt_gone_collect and not bar_collecting)
+                action_collect = bool(state_on and act_eff and (not bar_collecting)
+                                      and (d.hit or (not armed) or prompt_gone_collect))
+                collecting = bool(bar_collecting or inferred_collect or action_collect)
+                if bar_collecting:
+                    collect_src = "bar"
+                elif inferred_collect:
+                    collect_src = "prompt"
+                elif action_collect:
+                    collect_src = "action"
+                else:
+                    collect_src = ""
 
                 # ---- 热键（全局生效，游戏在前台时也能用）----
                 if cfg.enable_hotkeys:
@@ -401,18 +491,31 @@ class CollectEngine(threading.Thread):
                         if collecting:
                             # 采集中：保持未武装，即使提示出现也不按（避免打断动作）
                             if not prev_collecting:
-                                collect_t0 = last_collect_t
-                                self._log("检测到『采集中』：角色进入采集状态", "state")
+                                collect_t0 = now
+                                if collect_src == "bar":
+                                    self._log("检测到『采集中』[进度条]：角色进入采集状态", "state")
+                                elif collect_src == "prompt":
+                                    self._log("检测到『采集中』[提示消失]：按 F 后提示消失，推定已进入采集（无进度条兜底）", "state")
+                                else:
+                                    th = self._action.threshold if self._action is not None else 0.0
+                                    self._log(f"检测到『采集中』[角色动作]：进度条缺失，按角色动作判定进入采集"
+                                              f"（动作能量 {act_score:.1f} / 阈值 {th:.1f}）", "state")
                             armed = False
                         else:
                             if prev_collecting:
                                 self._log(f"『采集中』结束（约 {now - collect_t0:.1f}s）-> 解除冷却并重新武装", "state")
-                                cooldown_until = now
+                                # 保护：若这次“采集中”很快结束（<按后停顿，可能是提示闪烁），仍要等观察窗结束再按
+                                cooldown_until = max(now, last_press + cfg.retry_interval)
                                 armed = True
                             elif (not armed) and now >= cooldown_until:
-                                # 按后观察窗口内没出现『采集中』：大概率没抢到/未生效 -> 解除冷却，允许立刻再按
+                                # 按后观察窗口内没出现任何采集迹象：大概率没抢到/未生效 -> 解除冷却，允许立刻再按
                                 armed = True
-                                self._log(f"按后 {cfg.retry_interval:.1f}s 内未进入采集中（可能没抢到）-> 解除冷却，重新武装", "state")
+                                extra = ""
+                                if self._action is not None:
+                                    th = self._action.threshold
+                                    base = self._action.baseline if self._action.baseline is not None else 0.0
+                                    extra = f"（动作能量 {act_score:.1f} / 阈值 {th:.1f}，静息基线 {base:.1f}，未检测到角色动作）"
+                                self._log(f"按后 {cfg.retry_interval:.1f}s 内未进入采集中（可能没抢到）{extra}-> 解除冷却，重新武装", "state")
                             if armed and hit_run >= cfg.confirm and now >= cooldown_until:
                                 action = "press"
                     else:
@@ -437,6 +540,12 @@ class CollectEngine(threading.Thread):
                                 armed = False
                             last_press = now
                             self._f_presses += 1
+                            prompt_gone_count = 0
+                            prompt_gone_collect = False
+                            if self._action is not None:
+                                self._action.reset()   # 从按键时刻重新观察动作，避免按键前的动作/移动残留
+                                prev_act = False
+                                action_cap_warned = False
                             if state_on:
                                 cooldown_until = now + cfg.retry_interval   # 等观察窗口看是否出现『采集中』
                             if not cfg.dry_run:
@@ -514,6 +623,9 @@ class CollectEngine(threading.Thread):
                                        "hit_rate": (total_hits / total_frames) if total_frames else 0.0,
                                        "collecting": collecting,
                                        "collect_ratio": min(1.0, fill / max_fill) if max_fill > 0 else 0.0,
+                                       "collect_src": (collect_src if collecting else ""),
+                                       "action_score": round(float(act_score), 1),
+                                       "action_thresh": round(float(self._action.threshold), 1) if self._action is not None else 0.0,
                                        "hunger": (round(float(hunger), 1) if hunger is not None else None)})
 
                 # ---- 阶段统计 ----

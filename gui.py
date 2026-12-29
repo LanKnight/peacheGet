@@ -48,7 +48,7 @@ CONFIG_PATH = os.path.join(APP_DIR, "ui_config.json")
 APP_TITLE = f"{APP_TITLE_FULL} v{APP_VERSION}"
 WINDOW_TITLE_SUB = "明日之后"
 
-CONFIG_VERSION = 7
+CONFIG_VERSION = 8
 
 DEFAULTS = {
     "config_version": CONFIG_VERSION,
@@ -56,6 +56,8 @@ DEFAULTS = {
     "confirm": 1,
     # 采集状态识别（『采集中』进度条）：采集中不按 F，采集结束/没抢到立刻解除冷却
     "use_collect_state": True,
+    # 角色动作兜底：进度条不显示时，按 F 后提示消失 / 角色挥动动作都视为采集中
+    "action_fallback": True,
     # 按 F 后停顿观察窗口(秒)：期间绝不重复按，等角色进入『采集中』
     "retry_interval": 0.9,
     # 后台挂机：WGC 抓窗口内容（被其他窗口遮挡仍可识别）；游戏不在前台时用 PostMessage 投递按键
@@ -238,6 +240,8 @@ class MainWindow(QMainWindow):
             if ver < 7:   # v7：后台抓屏(WGC) + 后台按键(PostMessage)
                 data["use_wgc"] = DEFAULTS["use_wgc"]
                 data["background_keys"] = DEFAULTS["background_keys"]
+            if ver < 8:   # v8：角色动作兜底（进度条缺失时按动作判断采集中）
+                data["action_fallback"] = DEFAULTS["action_fallback"]
             data["config_version"] = CONFIG_VERSION
         return data
 
@@ -367,7 +371,7 @@ class MainWindow(QMainWindow):
         set_card.setFixedWidth(318)
         sv = QVBoxLayout(set_card)
         sv.setContentsMargins(16, 12, 16, 14)
-        sv.setSpacing(8)
+        sv.setSpacing(6)
         s1 = QLabel("检测参数"); s1.setObjectName("section"); sv.addWidget(s1)
         grid = QGridLayout(); grid.setHorizontalSpacing(8); grid.setVerticalSpacing(7)
         sv.addLayout(grid)
@@ -412,6 +416,13 @@ class MainWindow(QMainWindow):
         self.cb_state.setChecked(bool(self.cfg_data["use_collect_state"]))
         self.cb_state.toggled.connect(lambda v: self._on_cfg_changed("use_collect_state", v))
         sv.addWidget(self.cb_state)
+
+        self.cb_action = QCheckBox("角色动作兜底（进度条缺失时看动作）")
+        self.cb_action.setToolTip("游戏 bug 导致「采集中」进度条不显示时：按 F 后提示消失、或角色/武器区域检测到挥动动作，\n"
+                                  "都视为正在采集中，不会重复按 F 打断。动作阈值自适应静息基线；不放心可取消勾选。")
+        self.cb_action.setChecked(bool(self.cfg_data["action_fallback"]))
+        self.cb_action.toggled.connect(lambda v: self._on_cfg_changed("action_fallback", v))
+        sv.addWidget(self.cb_action)
 
         self.cb_eat = QCheckBox("自动进食（饱食度过低时按食物键）")
         self.cb_eat.setToolTip("识别左上角黄色『饱食度』条（0~150）：低于阈值且角色不在采集中时，依次按下面填写的按键（默认 9、7）")
@@ -490,7 +501,7 @@ class MainWindow(QMainWindow):
         self.log_box.setObjectName("log")
         self.log_box.setReadOnly(True)
         self.log_box.setMaximumBlockCount(800)
-        self.log_box.setFixedHeight(94)
+        self.log_box.setFixedHeight(78)
         lv.addWidget(self.log_box)
         main.addWidget(log_card)
 
@@ -526,8 +537,8 @@ class MainWindow(QMainWindow):
         self._save_cfg()
         if self.engine is not None and self.engine.is_alive():
             cfg = self.engine.cfg
-            if key in ("dry_run", "use_wgc"):
-                nm = "仅检测" if key == "dry_run" else "后台抓屏"
+            if key in ("dry_run", "use_wgc", "action_fallback"):
+                nm = {"dry_run": "仅检测", "use_wgc": "后台抓屏", "action_fallback": "角色动作兜底"}[key]
                 self.append_log(f"[{time.strftime('%H:%M:%S')}] 「{nm}」修改将在下次启动时生效", "warn")
             elif key == "record":
                 cfg.record_dir = os.path.join(APP_DIR, self.cfg_data["record_dir"]) if val else None
@@ -619,6 +630,7 @@ class MainWindow(QMainWindow):
             dry_run=bool(self.cb_dry.isChecked()),
             record_dir=rec_dir,
             use_collect_state=bool(self.cb_state.isChecked()),
+            action_fallback=bool(self.cb_action.isChecked()),
             use_wgc=bool(self.cb_wgc.isChecked()),
             background_keys=bool(self.cb_bkeys.isChecked()),
             retry_interval=float(self.sp_retry.value()),
@@ -785,7 +797,13 @@ class MainWindow(QMainWindow):
             if s["state"] == "paused":
                 chip_text, chip_prop = "已暂停", "false"
             elif collecting:
-                chip_text, chip_prop = f"采集中 {s.get('collect_ratio', 0.0) * 100:.0f}%", "collect"
+                src = s.get("collect_src", "bar")
+                if src == "action":
+                    chip_text, chip_prop = "采集中 · 动作", "collect"
+                elif src == "prompt":
+                    chip_text, chip_prop = "采集中", "collect"
+                else:
+                    chip_text, chip_prop = f"采集中 {s.get('collect_ratio', 0.0) * 100:.0f}%", "collect"
             elif hit and s["state"] == "running":
                 chip_text, chip_prop = f"命中 F {s.get('label') or '点击采集'}", "true"
             else:
