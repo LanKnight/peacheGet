@@ -1,0 +1,76 @@
+{
+  "ref_size": [
+    2560,
+    1600
+  ],
+  "key_box": [
+    1486,
+    861,
+    1524,
+    899
+  ],
+  "text_box": [
+    1542,
+    862,
+    1649,
+    899
+  ],
+  "offset": [
+    56,
+    1
+  ],
+  "mask_threshold": 170,
+  "source_image": "yes1.jpg",
+  "texts": [
+    {
+      "name": "点击采集",
+      "file": "text.png",
+      "offset": [
+        56,
+        1
+      ]
+    },
+    {
+      "name": "采集",
+      "file": "text_collect.png",
+      "offset": [
+        56,
+        1
+      ]
+    }
+  ],
+  "collecting": {
+    "base_size": [
+      1440,
+      810
+    ],
+    "text_file": "collect_text.png",
+    "text_xy": [
+      690,
+      513
+    ],
+    "text_th": 0.4,
+    "min_fill": 4.0,
+    "bar": {
+      "left": 636,
+      "y0": 546,
+      "y1": 560,
+      "max_fill": 112,
+      "rows": 13
+    }
+  },
+  "hunger": {
+    "base_size": [
+      1440,
+      810
+    ],
+    "bar": {
+      "x0": 74,
+      "y0": 35,
+      "x1": 149,
+      "y1": 49
+    },
+    "max_value": 150,
+    "grab_pad": 5
+  }
+}

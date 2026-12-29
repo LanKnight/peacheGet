@@ -1,0 +1,27 @@
+# 依赖
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 打包产物
+build/
+dist/
+*.spec
+
+# 运行期文件（配置、日志、录制数据、自检输出）
+logs/
+tmp/
+ui_config.json
+selfcheck*.json
+*.log
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# 本地 AI 工作区记忆
+.workbuddy/

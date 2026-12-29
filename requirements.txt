@@ -1,0 +1,6 @@
+numpy
+opencv-python
+mss
+pydirectinput
+PyQt6
+windows-capture
