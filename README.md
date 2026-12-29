@@ -53,6 +53,18 @@
 
 > 截图说明：界面截图使用实机样本（`data/yes2.jpg` 等）回放驱动真实引擎渲染，用于展示各状态下的界面效果。
 
+## 💬 玩家反馈
+
+<p align="center">
+  <img src="docs/images/community-feedback.jpg" width="620" alt="游戏内聊天：其他玩家评价脚本">
+</p>
+
+> **玩家 A**：他是不是再挂机？
+> **玩家 B**：是，点那么快完全点不过。
+> **我**：我自己写的脚本不是连点器，摩托车没用，我是学了计算机视觉。
+
+—— 来自游戏内聊天截图（其他玩家昵称已打码处理）
+
 ## 🚀 快速开始
 
 ### 方式一：下载即用（推荐，无需 Python）
@@ -305,7 +317,7 @@ peacheGet/
 │  ├─ build_templates.py        从标注截图重建模板
 │  ├─ validate.py               离线验证 + 48 项扰动压力测试
 │  └─ fix_bats.py               把 .bat 转成 CRLF 并重建图标
-├─ .github/workflows/           CI（push/PR 离线验证 + 自检）与 Release（推 v* 标签自动打包发布）
+├─ docs/ci/                     可选 GitHub Actions 工作流模板（CI / Release；默认不启用，见 docs/ci/README.md）
 ├─ CHANGELOG.md                 更新日志
 ├─ requirements.txt             运行依赖
 └─ requirements-dev.txt         开发 / 打包依赖（含 PyInstaller）
@@ -327,10 +339,14 @@ python tools/build_exe.py --release     # 额外生成 dist/release/ 下的重�
 
 ```bash
 # 1. 修改 core/version.py 的 APP_VERSION，以及 CHANGELOG.md
-# 2. 提交并打 tag 推送，GitHub Actions 会自动校验、打包 exe/zip 并创建 Release
-git tag v1.0.1
+# 2. 本地打包并自检，生成 dist/release/ 下的 exe 与 zip
+python tools/build_exe.py --release
+# 3. 提交并打 tag 推送；把 dist/release/ 里的 exe 和 zip 上传到对应 GitHub Release 即可
+git tag v1.0.2
 git push origin main --tags
 ```
+
+> GitHub Actions 不是必须的：`docs/ci/` 里放了 CI / Release 工作流模板，等账号 Actions 可用后按 `docs/ci/README.md` 启用，就能在推 tag 时自动打包发布；当前发布流程不依赖它。
 
 > 改了 `.bat` 文件后运行一次 `python tools/fix_bats.py`：Windows 批处理必须是 CRLF 行尾，LF 行尾会导致双击闪退。
 
