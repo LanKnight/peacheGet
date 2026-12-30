@@ -55,7 +55,7 @@ def parse_args():
                     help="角色动作能量阈值（0=自适应，默认；动作识别误报可调高到 30~40，漏判可调低到 16~20）")
     ap.add_argument("--no-eat", action="store_true", help="关闭饱食度自动进食")
     ap.add_argument("--eat-threshold", type=float, default=30.0, help="饱食度低于此值时进食（满值 150，默认 30）")
-    ap.add_argument("--eat-keys", default="9,7", help="进食依次按下的按键，逗号分隔（默认 9,7）")
+    ap.add_argument("--eat-keys", default="9,7", help="进食依次按下的按键，逗号分隔（默认 9,7：先按 9 打开食物小窗，再按小窗里的 7）")
     ap.add_argument("--repress", type=float, default=0.0,
                     help="补按间隔(秒)，默认 0=关闭：提示出现时只按一次，提示消失后才重新武装；"
                          "设正数则提示持续可见时每隔该秒数补按（太短会打断采集动作，慎用）")

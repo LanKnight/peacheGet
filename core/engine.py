@@ -67,7 +67,7 @@ class EngineConfig:
     # 饱食度（左上角黄色饥饿条）自动进食：低于阈值时依次按食物快捷键
     eat_enabled: bool = True
     eat_threshold: float = 30.0     # 饱食度低于此值时吃东西（满值 150）
-    eat_keys: str = "9,7"           # 依次按下的按键（逗号分隔）
+    eat_keys: str = "9,7"           # 依次按下的按键：先按 9 打开食物小窗，再按小窗里的食物键（默认 7）
     eat_key_gap: float = 0.2        # 两次进食按键之间的间隔(秒)
     eat_cooldown: float = 3.0       # 进食后至少隔多久再判断/再吃一次(秒)
     hunger_interval: float = 0.3    # 多久读一次饱食度(秒)

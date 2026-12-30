@@ -425,7 +425,8 @@ class MainWindow(QMainWindow):
         sv.addWidget(self.cb_action)
 
         self.cb_eat = QCheckBox("自动进食（饱食度过低时按食物键）")
-        self.cb_eat.setToolTip("识别左上角黄色『饱食度』条（0~150）：低于阈值且角色不在采集中时，依次按下面填写的按键（默认 9、7）")
+        self.cb_eat.setToolTip("识别左上角黄色『饱食度』条（0~150）：低于阈值且角色不在采集中时，依次按下面填写的按键。\n"
+                               "默认 9,7 = 先按 9 打开右下角食物小窗，再按小窗里的 7 吃掉对应食物（7 不是快捷栏第 7 格）")
         self.cb_eat.setChecked(bool(self.cfg_data["eat_enabled"]))
         self.cb_eat.toggled.connect(lambda v: self._on_cfg_changed("eat_enabled", v))
         sv.addWidget(self.cb_eat)
@@ -441,7 +442,7 @@ class MainWindow(QMainWindow):
         self.ed_eat_keys = QLineEdit(str(self.cfg_data["eat_keys"]))
         self.ed_eat_keys.setFixedSize(64, 30)
         self.ed_eat_keys.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.ed_eat_keys.setToolTip("依次按下的按键，逗号分隔，默认 9,7")
+        self.ed_eat_keys.setToolTip("按顺序依次按下，逗号分隔，默认 9,7：先按 9 打开食物小窗，再按小窗里食物对应的键（不是快捷栏第 7 格）")
         self.ed_eat_keys.editingFinished.connect(
             lambda: self._on_cfg_changed("eat_keys", self.ed_eat_keys.text().strip() or "9,7"))
         erow.addWidget(lb_th); erow.addWidget(self.sp_eat_th); erow.addSpacing(4)
