@@ -11,6 +11,10 @@ dist/
 *.spec
 
 # 运行期文件（配置、日志、录制数据、自检输出）
+# 本地凭据文件（如 .env，绝不提交）
+.env
+.env.*
+*.token
 logs/
 tmp/
 ui_config.json
